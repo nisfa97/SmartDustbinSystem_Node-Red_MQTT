@@ -1,0 +1,1126 @@
+[
+  {
+    "id": "tab-smartdustbin",
+    "type": "tab",
+    "label": "Smart Dustbin Backend",
+    "disabled": false,
+    "info": "Smart Dustbin backend: Mosquitto MQTT bridge, SQLite persistence (WAL), REST API, and WebSocket (/ws/dustbin). No Node-RED Dashboard nodes are used."
+  },
+  {
+    "id": "cfg-mqtt-local",
+    "type": "mqtt-broker",
+    "name": "Local Mosquitto",
+    "broker": "127.0.0.1",
+    "port": "1883",
+    "clientid": "nodered-smartdustbin",
+    "autoConnect": true,
+    "usetls": false,
+    "protocolVersion": "4",
+    "keepalive": "30",
+    "cleansession": true,
+    "autoUnsubscribe": true,
+    "birthTopic": "",
+    "birthQos": "0",
+    "birthPayload": "",
+    "closeTopic": "",
+    "closeQos": "0",
+    "closePayload": "",
+    "willTopic": "",
+    "willQos": "0",
+    "willPayload": ""
+  },
+  {
+    "id": "cfg-sqlite-local",
+    "type": "sqlitedb",
+    "db": "database/smartdustbin.db",
+    "mode": "RWC"
+  },
+  {
+    "id": "cfg-ws-dustbin",
+    "type": "websocket-listener",
+    "path": "/ws/dustbin",
+    "wholemsg": "false"
+  },
+  {
+    "id": "fn-db-init",
+    "type": "function",
+    "name": "Init DB Schema + Seed",
+    "func": "const sql = [\n  \"PRAGMA journal_mode = WAL;\",\n  \"PRAGMA foreign_keys = ON;\",\n  \"PRAGMA busy_timeout = 5000;\",\n  `CREATE TABLE IF NOT EXISTS devices (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    device_id TEXT NOT NULL UNIQUE,\n    device_name TEXT NOT NULL DEFAULT 'Smart Dustbin',\n    created_at TEXT NOT NULL DEFAULT (datetime('now'))\n  );`,\n  `CREATE TABLE IF NOT EXISTS settings (\n    id INTEGER PRIMARY KEY CHECK (id = 1),\n    detection_distance REAL NOT NULL DEFAULT 20.0 CHECK (detection_distance >= 5.0 AND detection_distance <= 100.0),\n    close_delay REAL NOT NULL DEFAULT 3.0 CHECK (close_delay >= 1.0 AND close_delay <= 30.0),\n    servo_open_angle INTEGER NOT NULL DEFAULT 90 CHECK (servo_open_angle >= 0 AND servo_open_angle <= 180),\n    servo_close_angle INTEGER NOT NULL DEFAULT 0 CHECK (servo_close_angle >= 0 AND servo_close_angle <= 180),\n    config_version INTEGER NOT NULL DEFAULT 1 CHECK (config_version >= 1),\n    sync_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (sync_status IN ('SYNCED', 'PENDING', 'REJECTED')),\n    last_error TEXT,\n    updated_at TEXT NOT NULL DEFAULT (datetime('now')),\n    CHECK (servo_open_angle != servo_close_angle)\n  );`,\n  `CREATE TABLE IF NOT EXISTS activity_logs (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    event_type TEXT NOT NULL,\n    operating_mode TEXT NOT NULL,\n    lid_state TEXT NOT NULL,\n    description TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now'))\n  );`,\n  \"CREATE INDEX IF NOT EXISTS idx_activity_created_at ON activity_logs (created_at DESC);\",\n  \"CREATE INDEX IF NOT EXISTS idx_activity_event_type ON activity_logs (event_type);\",\n  `CREATE TABLE IF NOT EXISTS system_events (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    event_type TEXT NOT NULL,\n    description TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now'))\n  );`,\n  \"CREATE INDEX IF NOT EXISTS idx_system_events_created_at ON system_events (created_at DESC);\",\n  \"CREATE INDEX IF NOT EXISTS idx_system_events_type ON system_events (event_type);\",\n  `CREATE TABLE IF NOT EXISTS sensor_logs (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    distance REAL NOT NULL,\n    detected INTEGER NOT NULL CHECK (detected IN (0, 1)),\n    created_at TEXT NOT NULL DEFAULT (datetime('now'))\n  );`,\n  \"CREATE INDEX IF NOT EXISTS idx_sensor_logs_created_at ON sensor_logs (created_at DESC);\",\n  \"INSERT OR IGNORE INTO devices (device_id, device_name) VALUES ('smartdustbin-001', 'Smart Dustbin');\",\n  \"INSERT OR IGNORE INTO settings (id, detection_distance, close_delay, servo_open_angle, servo_close_angle, config_version, sync_status) VALUES (1, 20.0, 3.0, 90, 0, 1, 'PENDING');\"\n].join(\"\\n\");\n\nif (!flow.get(\"started_at\")) {\n  flow.set(\"started_at\", Date.now());\n}\n\n// Initialize flow state defaults\nif (!flow.get(\"device_state\")) {\n  flow.set(\"device_state\", {\n    device_id: \"smartdustbin-001\",\n    device_name: \"Smart Dustbin\",\n    online: false,\n    mode: \"AUTO\",\n    manual_override: false,\n    effective_state: \"AUTO\",\n    lid_state: \"CLOSED\",\n    led_state: false,\n    distance: null,\n    detected: false,\n    close_delay: 3.0,\n    detection_distance: 20.0,\n    servo_open_angle: 90,\n    servo_close_angle: 0,\n    config_version: 1,\n    wifi_connected: false,\n    mqtt_connected: false,\n    last_seen: null\n  });\n}\n\n// Send single batch SQL string so SQLite executes statements sequentially via db.exec()\nreturn { topic: sql, payload: [] };",
+    "outputs": 1,
+    "x": 380,
+    "y": 80,
+    "wires": [
+      [
+        "sql-db-init"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "inj-startup",
+    "type": "inject",
+    "name": "On Startup",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": true,
+    "onceDelay": 0.5,
+    "topic": "",
+    "payload": "",
+    "payloadType": "date",
+    "x": 150,
+    "y": 80,
+    "wires": [
+      [
+        "fn-db-init"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "sql-db-init",
+    "type": "sqlite",
+    "mydb": "cfg-sqlite-local",
+    "sqlquery": "batch",
+    "sql": "",
+    "name": "SQLite Init",
+    "x": 610,
+    "y": 80,
+    "wires": [
+      []
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "ws-out-broadcast",
+    "type": "websocket out",
+    "name": "WS Broadcast",
+    "server": "cfg-ws-dustbin",
+    "client": "",
+    "x": 980,
+    "y": 260,
+    "wires": [],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "sql-log-activity",
+    "type": "sqlite",
+    "mydb": "cfg-sqlite-local",
+    "sqlquery": "prepared",
+    "sql": "INSERT INTO activity_logs (event_type, operating_mode, lid_state, description) VALUES ($ev, $mode, $lid, $desc);",
+    "name": "SQLite Log Activity",
+    "x": 980,
+    "y": 200,
+    "wires": [
+      []
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "sql-log-system",
+    "type": "sqlite",
+    "mydb": "cfg-sqlite-local",
+    "sqlquery": "prepared",
+    "sql": "INSERT INTO system_events (event_type, description) VALUES ($ev, $desc);",
+    "name": "SQLite Log System",
+    "x": 980,
+    "y": 320,
+    "wires": [
+      []
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "sql-log-sensor",
+    "type": "sqlite",
+    "mydb": "cfg-sqlite-local",
+    "sqlquery": "prepared",
+    "sql": "INSERT INTO sensor_logs (distance, detected) VALUES ($dist, $det);",
+    "name": "SQLite Log Sensor",
+    "x": 980,
+    "y": 380,
+    "wires": [
+      []
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "sql-settings-synced",
+    "type": "sqlite",
+    "mydb": "cfg-sqlite-local",
+    "sqlquery": "prepared",
+    "sql": "UPDATE settings SET sync_status = 'SYNCED', last_error = NULL, updated_at = datetime('now') WHERE id = 1;",
+    "name": "SQLite Mark Synced",
+    "x": 980,
+    "y": 440,
+    "wires": [
+      []
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "sql-settings-rejected",
+    "type": "sqlite",
+    "mydb": "cfg-sqlite-local",
+    "sqlquery": "prepared",
+    "sql": "UPDATE settings SET sync_status = 'REJECTED', last_error = $err, updated_at = datetime('now') WHERE id = 1;",
+    "name": "SQLite Mark Rejected",
+    "x": 980,
+    "y": 500,
+    "wires": [
+      []
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "mqtt-out-cmd",
+    "type": "mqtt out",
+    "name": "MQTT Publish Command",
+    "topic": "",
+    "qos": "1",
+    "retain": "false",
+    "broker": "cfg-mqtt-local",
+    "x": 980,
+    "y": 660,
+    "wires": [],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-handle-avail",
+    "type": "function",
+    "name": "Process Availability",
+    "func": "let data;\ntry { data = JSON.parse(msg.payload); } catch (e) { return null; }\nconst online = Boolean(data.online);\nconst st = Object.assign({}, flow.get(\"device_state\") || {});\nconst changed = st.online !== online;\nst.online = online;\nst.last_seen = new Date().toISOString();\nif (!online) {\n  st.mqtt_connected = false;\n  st.wifi_connected = false;\n}\nflow.set(\"device_state\", st);\n\nconst wsMsg = {\n  payload: JSON.stringify({\n    type: \"availability\",\n    payload: { device_id: st.device_id, online, last_seen: st.last_seen },\n    timestamp: st.last_seen\n  })\n};\n\nlet dbMsg = null;\nif (changed) {\n  const ev = online ? \"DEVICE_ONLINE\" : \"DEVICE_OFFLINE\";\n  const desc = online ? \"ESP32 connected to MQTT broker\" : \"ESP32 went offline (LWT)\";\n  dbMsg = {\n    params: { $ev: ev, $desc: desc }\n  };\n}\nreturn [wsMsg, dbMsg];",
+    "outputs": 2,
+    "x": 470,
+    "y": 180,
+    "wires": [
+      [
+        "ws-out-broadcast"
+      ],
+      [
+        "sql-log-system"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "mqtt-in-avail",
+    "type": "mqtt in",
+    "name": "Availability",
+    "topic": "smartdustbin/availability",
+    "qos": "1",
+    "datatype": "utf8",
+    "broker": "cfg-mqtt-local",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "x": 160,
+    "y": 180,
+    "wires": [
+      [
+        "fn-handle-avail"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-handle-status",
+    "type": "function",
+    "name": "Process Device Status",
+    "func": "let data;\ntry { data = JSON.parse(msg.payload); } catch (e) { return null; }\n\nconst prev = Object.assign({}, flow.get(\"device_state\") || {});\nconst nowIso = new Date().toISOString();\nconst next = {\n  device_id: data.device_id || \"smartdustbin-001\",\n  device_name: prev.device_name || \"Smart Dustbin\",\n  online: true,\n  mode: data.mode || prev.mode || \"AUTO\",\n  manual_override: Boolean(data.manual_override),\n  effective_state: data.effective_state || (data.mode === \"MANUAL\" ? \"MANUAL\" : (data.manual_override ? \"AUTO_OVERRIDE\" : \"AUTO\")),\n  lid_state: data.lid_state || prev.lid_state || \"CLOSED\",\n  led_state: Boolean(data.led_state),\n  distance: data.distance !== undefined ? data.distance : prev.distance,\n  detected: Boolean(data.detected),\n  close_delay: data.close_delay !== undefined ? Number(data.close_delay) : prev.close_delay,\n  detection_distance: data.detection_distance !== undefined ? Number(data.detection_distance) : prev.detection_distance,\n  servo_open_angle: data.servo_open_angle !== undefined ? Number(data.servo_open_angle) : prev.servo_open_angle,\n  servo_close_angle: data.servo_close_angle !== undefined ? Number(data.servo_close_angle) : prev.servo_close_angle,\n  config_version: data.config_version !== undefined ? Number(data.config_version) : prev.config_version,\n  wifi_connected: Boolean(data.wifi_connected),\n  mqtt_connected: Boolean(data.mqtt_connected),\n  last_seen: nowIso\n};\nflow.set(\"device_state\", next);\n\nconst logs = [];\nif (prev.last_seen !== null) {\n  if (prev.lid_state !== next.lid_state) {\n    const isAuto = next.effective_state === \"AUTO\";\n    const ev = next.lid_state === \"OPEN\"\n      ? (isAuto ? \"AUTO_LID_OPEN\" : \"MANUAL_LID_OPEN\")\n      : (isAuto ? \"AUTO_LID_CLOSE\" : \"MANUAL_LID_CLOSE\");\n    const desc = next.lid_state === \"OPEN\"\n      ? (isAuto ? \"Automatic lid opening\" : (next.manual_override ? \"Manual override lid opening\" : \"Manual lid opening\"))\n      : (isAuto ? \"Automatic lid closing\" : (next.manual_override ? \"Manual override lid closing\" : \"Manual lid closing\"));\n    logs.push({\n      params: { $ev: ev, $mode: next.effective_state, $lid: next.lid_state, $desc: desc }\n    });\n  }\n  if (prev.mode !== next.mode) {\n    const modeDesc = \"Operating mode changed from \" + prev.mode + \" to \" + next.mode;\n    logs.push({\n      params: { $ev: \"MODE_CHANGED\", $mode: next.effective_state, $lid: next.lid_state, $desc: modeDesc }\n    });\n  }\n  if (Boolean(prev.manual_override) !== next.manual_override) {\n    const ev = next.manual_override ? \"OVERRIDE_ACTIVATED\" : \"OVERRIDE_DEACTIVATED\";\n    const desc = next.manual_override ? \"Manual override activated\" : \"Returned to automatic control\";\n    logs.push({\n      params: { $ev: ev, $mode: next.effective_state, $lid: next.lid_state, $desc: desc }\n    });\n  }\n}\n\nconst wsMsg = {\n  payload: JSON.stringify({ type: \"status\", payload: next, timestamp: nowIso })\n};\n\n// Trigger SQLite settings check to push newer config if ESP32 config_version is behind\nconst syncCheckMsg = {\n  topic: \"SELECT * FROM settings WHERE id = 1\",\n  payload: [],\n  esp32_config_version: next.config_version\n};\n\nreturn [wsMsg, logs.length ? logs : null, syncCheckMsg];",
+    "outputs": 3,
+    "x": 470,
+    "y": 260,
+    "wires": [
+      [
+        "ws-out-broadcast"
+      ],
+      [
+        "sql-log-activity"
+      ],
+      [
+        "sql-check-sync"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "mqtt-in-status",
+    "type": "mqtt in",
+    "name": "Status",
+    "topic": "smartdustbin/status",
+    "qos": "1",
+    "datatype": "utf8",
+    "broker": "cfg-mqtt-local",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "x": 160,
+    "y": 260,
+    "wires": [
+      [
+        "fn-handle-status"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "sql-check-sync",
+    "type": "sqlite",
+    "mydb": "cfg-sqlite-local",
+    "sqlquery": "msg.topic",
+    "sql": "",
+    "name": "Read Settings for Sync",
+    "x": 700,
+    "y": 300,
+    "wires": [
+      [
+        "fn-maybe-push-cfg"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-maybe-push-cfg",
+    "type": "function",
+    "name": "Sync Config if Newer",
+    "func": "const rows = msg.payload;\nif (!Array.isArray(rows) || rows.length === 0) return null;\nconst cfg = rows[0];\nconst espVer = Number(msg.esp32_config_version || 0);\nif (Number(cfg.config_version) <= espVer) {\n  if (cfg.sync_status !== \"SYNCED\" && Number(cfg.config_version) === espVer) {\n    return [null, { params: {} }];\n  }\n  return null;\n}\nif (cfg.sync_status === \"REJECTED\") return null;\n\nconst cmd = {\n  cmd_id: \"cfg-v\" + cfg.config_version,\n  config_version: Number(cfg.config_version),\n  detection_distance: Number(cfg.detection_distance),\n  close_delay: Number(cfg.close_delay),\n  servo_open_angle: Number(cfg.servo_open_angle),\n  servo_close_angle: Number(cfg.servo_close_angle)\n};\nreturn [{ topic: \"smartdustbin/config\", payload: JSON.stringify(cmd), qos: 1, retain: false }, null];",
+    "outputs": 2,
+    "x": 740,
+    "y": 420,
+    "wires": [
+      [
+        "mqtt-out-cmd"
+      ],
+      [
+        "sql-settings-synced"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-handle-dist",
+    "type": "function",
+    "name": "Process Distance",
+    "func": "let data;\ntry { data = JSON.parse(msg.payload); } catch (e) { return null; }\nconst nowIso = new Date().toISOString();\nconst st = Object.assign({}, flow.get(\"device_state\") || {});\nconst prevDet = st.detected;\nst.distance = data.distance !== undefined ? data.distance : null;\nst.detected = Boolean(data.detected);\nst.online = true;\nst.last_seen = nowIso;\nflow.set(\"device_state\", st);\n\nconst wsMsg = {\n  payload: JSON.stringify({\n    type: \"distance\",\n    payload: { distance: st.distance, detected: st.detected, device_id: st.device_id },\n    timestamp: nowIso\n  })\n};\n\n// Throttle sensor_logs: only write on detection flip or every 30s\nconst lastLogTs = flow.get(\"last_sensor_log_ts\") || 0;\nconst nowMs = Date.now();\nlet dbMsg = null;\nif (st.distance !== null && st.distance !== undefined && Number.isFinite(Number(st.distance)) && (prevDet !== st.detected || nowMs - lastLogTs >= 30000)) {\n  flow.set(\"last_sensor_log_ts\", nowMs);\n  const dVal = Number(st.distance);\n  const detVal = st.detected ? 1 : 0;\n  dbMsg = {\n    params: { $dist: dVal, $det: detVal }\n  };\n}\nreturn [wsMsg, dbMsg];",
+    "outputs": 2,
+    "x": 470,
+    "y": 340,
+    "wires": [
+      [
+        "ws-out-broadcast"
+      ],
+      [
+        "sql-log-sensor"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "mqtt-in-dist",
+    "type": "mqtt in",
+    "name": "Distance",
+    "topic": "smartdustbin/distance",
+    "qos": "0",
+    "datatype": "utf8",
+    "broker": "cfg-mqtt-local",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "x": 160,
+    "y": 340,
+    "wires": [
+      [
+        "fn-handle-dist"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-handle-ack",
+    "type": "function",
+    "name": "Process ACK",
+    "func": "let data;\ntry { data = JSON.parse(msg.payload); } catch (e) { return null; }\nconst nowIso = new Date().toISOString();\n\nconst wsMsg = {\n  payload: JSON.stringify({ type: \"ack\", payload: data, timestamp: nowIso })\n};\n\nlet syncedMsg = null;\nlet rejectedMsg = null;\nlet sysEvMsg = null;\nif (data.type === \"CONFIG\") {\n  if (data.status === \"APPLIED\" || data.status === \"IGNORED_STALE\") {\n    syncedMsg = { params: {} };\n  } else if (data.status === \"REJECTED\") {\n    const errMsg = String(data.message || \"Rejected by ESP32\");\n    rejectedMsg = { params: { $err: errMsg } };\n    sysEvMsg = { params: { $ev: \"CONFIG_SYNC_FAILED\", $desc: errMsg } };\n  }\n}\nreturn [wsMsg, syncedMsg, rejectedMsg, sysEvMsg];",
+    "outputs": 4,
+    "x": 470,
+    "y": 420,
+    "wires": [
+      [
+        "ws-out-broadcast"
+      ],
+      [
+        "sql-settings-synced"
+      ],
+      [
+        "sql-settings-rejected"
+      ],
+      [
+        "sql-log-system"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "mqtt-in-ack",
+    "type": "mqtt in",
+    "name": "ACK",
+    "topic": "smartdustbin/ack",
+    "qos": "1",
+    "datatype": "utf8",
+    "broker": "cfg-mqtt-local",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "x": 160,
+    "y": 420,
+    "wires": [
+      [
+        "fn-handle-ack"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-res-common",
+    "type": "http response",
+    "name": "HTTP JSON Response",
+    "statusCode": "",
+    "headers": {
+      "Content-Type": "application/json",
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type"
+    },
+    "x": 1120,
+    "y": 560,
+    "wires": [],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-api-health",
+    "type": "function",
+    "name": "Health Check",
+    "func": "const st = flow.get(\"device_state\") || {};\nconst startedAt = flow.get(\"started_at\") || Date.now();\nflow.set(\"started_at\", startedAt);\nmsg.statusCode = 200;\nmsg.payload = {\n  ok: true,\n  data: {\n    backend: \"online\",\n    device_online: Boolean(st.online),\n    last_seen: st.last_seen || null,\n    uptime_s: Math.floor((Date.now() - startedAt) / 1000)\n  },\n  timestamp: new Date().toISOString()\n};\nreturn msg;",
+    "outputs": 1,
+    "x": 490,
+    "y": 500,
+    "wires": [
+      [
+        "http-res-common"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-get-health",
+    "type": "http in",
+    "name": "GET /api/health",
+    "url": "/api/health",
+    "method": "get",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 180,
+    "y": 500,
+    "wires": [
+      [
+        "fn-api-health"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-api-status",
+    "type": "function",
+    "name": "Get Status",
+    "func": "const st = flow.get(\"device_state\") || { online: false };\nmsg.statusCode = 200;\nmsg.payload = {\n  ok: true,\n  data: st,\n  timestamp: new Date().toISOString()\n};\nreturn msg;",
+    "outputs": 1,
+    "x": 490,
+    "y": 560,
+    "wires": [
+      [
+        "http-res-common"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-get-status",
+    "type": "http in",
+    "name": "GET /api/status",
+    "url": "/api/status",
+    "method": "get",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 180,
+    "y": 560,
+    "wires": [
+      [
+        "fn-api-status"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-api-mode",
+    "type": "function",
+    "name": "Set Mode",
+    "func": "const body = msg.payload || {};\nconst mode = typeof body.mode === \"string\" ? body.mode.toUpperCase() : \"\";\nif (mode !== \"AUTO\" && mode !== \"MANUAL\") {\n  msg.statusCode = 400;\n  msg.payload = { ok: false, error: \"mode must be 'AUTO' or 'MANUAL'\", timestamp: new Date().toISOString() };\n  return [msg, null];\n}\nconst st = flow.get(\"device_state\") || {};\nif (!st.online) {\n  msg.statusCode = 503;\n  msg.payload = { ok: false, error: \"Smart Dustbin is offline. Cannot switch mode.\", timestamp: new Date().toISOString() };\n  return [msg, null];\n}\nconst cmdId = \"mode-\" + Date.now() + \"-\" + Math.random().toString(16).slice(2, 6);\nconst mqttMsg = {\n  topic: \"smartdustbin/command/mode\",\n  payload: JSON.stringify({ cmd_id: cmdId, mode, ts: Math.floor(Date.now() / 1000) }),\n  qos: 1,\n  retain: false\n};\nmsg.statusCode = 202;\nmsg.payload = { ok: true, data: { cmd_id: cmdId, mode, status: \"SENT\" }, timestamp: new Date().toISOString() };\nreturn [msg, mqttMsg];",
+    "outputs": 2,
+    "x": 490,
+    "y": 620,
+    "wires": [
+      [
+        "http-res-common"
+      ],
+      [
+        "mqtt-out-cmd"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-post-mode",
+    "type": "http in",
+    "name": "POST /api/mode",
+    "url": "/api/mode",
+    "method": "post",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 180,
+    "y": 620,
+    "wires": [
+      [
+        "fn-api-mode"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-api-lid",
+    "type": "function",
+    "name": "Command Lid",
+    "func": "const body = msg.payload || {};\nconst action = typeof body.action === \"string\" ? body.action.toUpperCase() : \"\";\nif (action !== \"OPEN\" && action !== \"CLOSE\") {\n  msg.statusCode = 400;\n  msg.payload = { ok: false, error: \"action must be 'OPEN' or 'CLOSE'\", timestamp: new Date().toISOString() };\n  return [msg, null];\n}\nconst st = flow.get(\"device_state\") || {};\nif (!st.online) {\n  msg.statusCode = 503;\n  msg.payload = { ok: false, error: \"Smart Dustbin is offline. Commands are not queued.\", timestamp: new Date().toISOString() };\n  return [msg, null];\n}\nconst cmdId = \"lid-\" + Date.now() + \"-\" + Math.random().toString(16).slice(2, 6);\nconst mqttMsg = {\n  topic: \"smartdustbin/command/lid\",\n  payload: JSON.stringify({ cmd_id: cmdId, action, ts: Math.floor(Date.now() / 1000) }),\n  qos: 1,\n  retain: false\n};\nmsg.statusCode = 202;\nmsg.payload = { ok: true, data: { cmd_id: cmdId, action, status: \"SENT\" }, timestamp: new Date().toISOString() };\nreturn [msg, mqttMsg];",
+    "outputs": 2,
+    "x": 490,
+    "y": 680,
+    "wires": [
+      [
+        "http-res-common"
+      ],
+      [
+        "mqtt-out-cmd"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-post-lid",
+    "type": "http in",
+    "name": "POST /api/lid",
+    "url": "/api/lid",
+    "method": "post",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 180,
+    "y": 680,
+    "wires": [
+      [
+        "fn-api-lid"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-api-override",
+    "type": "function",
+    "name": "Override Control",
+    "func": "const body = msg.payload || {};\nconst action = typeof body.action === \"string\" ? body.action.toUpperCase() : \"\";\nif (action !== \"OPEN\" && action !== \"CLOSE\" && action !== \"RELEASE\") {\n  msg.statusCode = 400;\n  msg.payload = { ok: false, error: \"action must be 'OPEN', 'CLOSE', or 'RELEASE'\", timestamp: new Date().toISOString() };\n  return [msg, null];\n}\nconst st = flow.get(\"device_state\") || {};\nif (!st.online) {\n  msg.statusCode = 503;\n  msg.payload = { ok: false, error: \"Smart Dustbin is offline.\", timestamp: new Date().toISOString() };\n  return [msg, null];\n}\nconst cmdId = \"ovr-\" + Date.now() + \"-\" + Math.random().toString(16).slice(2, 6);\nconst mqttMsg = {\n  topic: \"smartdustbin/command/override\",\n  payload: JSON.stringify({ cmd_id: cmdId, action, ts: Math.floor(Date.now() / 1000) }),\n  qos: 1,\n  retain: false\n};\nmsg.statusCode = 202;\nmsg.payload = { ok: true, data: { cmd_id: cmdId, action, status: \"SENT\" }, timestamp: new Date().toISOString() };\nreturn [msg, mqttMsg];",
+    "outputs": 2,
+    "x": 490,
+    "y": 740,
+    "wires": [
+      [
+        "http-res-common"
+      ],
+      [
+        "mqtt-out-cmd"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-post-override",
+    "type": "http in",
+    "name": "POST /api/override",
+    "url": "/api/override",
+    "method": "post",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 180,
+    "y": 740,
+    "wires": [
+      [
+        "fn-api-override"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-prep-get-settings",
+    "type": "function",
+    "name": "Query Settings",
+    "func": "msg.topic = \"SELECT * FROM settings WHERE id = 1\";\nmsg.payload = [];\nreturn msg;",
+    "outputs": 1,
+    "x": 450,
+    "y": 800,
+    "wires": [
+      [
+        "sql-get-settings"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "sql-get-settings",
+    "type": "sqlite",
+    "mydb": "cfg-sqlite-local",
+    "sqlquery": "msg.topic",
+    "sql": "",
+    "name": "SQLite Get Settings",
+    "x": 670,
+    "y": 800,
+    "wires": [
+      [
+        "fn-fmt-get-settings"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-fmt-get-settings",
+    "type": "function",
+    "name": "Format Settings Response",
+    "func": "const row = (Array.isArray(msg.payload) && msg.payload[0]) || null;\nmsg.statusCode = row ? 200 : 404;\nmsg.payload = row\n  ? { ok: true, data: row, timestamp: new Date().toISOString() }\n  : { ok: false, error: \"Settings not found\", timestamp: new Date().toISOString() };\nreturn msg;",
+    "outputs": 1,
+    "x": 890,
+    "y": 800,
+    "wires": [
+      [
+        "http-res-common"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-get-settings",
+    "type": "http in",
+    "name": "GET /api/settings",
+    "url": "/api/settings",
+    "method": "get",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 180,
+    "y": 800,
+    "wires": [
+      [
+        "fn-prep-get-settings"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-prep-put-settings",
+    "type": "function",
+    "name": "Validate Settings",
+    "func": "const b = msg.payload || {};\nconst det = Number(b.detection_distance);\nconst delay = Number(b.close_delay);\nconst openA = Math.round(Number(b.servo_open_angle));\nconst closeA = Math.round(Number(b.servo_close_angle));\n\nconst errs = [];\nif (!Number.isFinite(det) || det < 5 || det > 100) errs.push(\"detection_distance must be 5-100 cm\");\nif (!Number.isFinite(delay) || delay < 1 || delay > 30) errs.push(\"close_delay must be 1-30 seconds\");\nif (!Number.isInteger(openA) || openA < 0 || openA > 180) errs.push(\"servo_open_angle must be 0-180\");\nif (!Number.isInteger(closeA) || closeA < 0 || closeA > 180) errs.push(\"servo_close_angle must be 0-180\");\nif (openA === closeA) errs.push(\"servo_open_angle and servo_close_angle must differ\");\n\nif (errs.length) {\n  msg.statusCode = 400;\n  msg.payload = { ok: false, error: errs.join(\"; \"), timestamp: new Date().toISOString() };\n  return [msg, null];\n}\n\nmsg.new_cfg = {\n  detection_distance: Math.round(det * 10) / 10,\n  close_delay: Math.round(delay * 10) / 10,\n  servo_open_angle: openA,\n  servo_close_angle: closeA\n};\nmsg.params = {\n  $det: msg.new_cfg.detection_distance,\n  $delay: msg.new_cfg.close_delay,\n  $openA: msg.new_cfg.servo_open_angle,\n  $closeA: msg.new_cfg.servo_close_angle\n};\nreturn [null, msg];",
+    "outputs": 2,
+    "x": 430,
+    "y": 860,
+    "wires": [
+      [
+        "http-res-common"
+      ],
+      [
+        "sql-put-settings"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "sql-put-settings",
+    "type": "sqlite",
+    "mydb": "cfg-sqlite-local",
+    "sqlquery": "prepared",
+    "sql": "UPDATE settings SET detection_distance = $det, close_delay = $delay, servo_open_angle = $openA, servo_close_angle = $closeA, config_version = config_version + 1, sync_status = 'PENDING', last_error = NULL, updated_at = datetime('now') WHERE id = 1;",
+    "name": "SQLite Save Settings",
+    "x": 630,
+    "y": 860,
+    "wires": [
+      [
+        "fn-readback-settings"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-readback-settings",
+    "type": "function",
+    "name": "Readback Updated Settings",
+    "func": "msg.topic = \"SELECT * FROM settings WHERE id = 1\";\nmsg.payload = [];\nreturn msg;",
+    "outputs": 1,
+    "x": 830,
+    "y": 860,
+    "wires": [
+      [
+        "sql-readback-settings"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "sql-readback-settings",
+    "type": "sqlite",
+    "mydb": "cfg-sqlite-local",
+    "sqlquery": "msg.topic",
+    "sql": "",
+    "name": "SQLite Fetch v+",
+    "x": 630,
+    "y": 920,
+    "wires": [
+      [
+        "fn-finish-put-settings"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-finish-put-settings",
+    "type": "function",
+    "name": "Respond & Publish Config",
+    "func": "const row = Array.isArray(msg.payload) ? msg.payload[0] : null;\nif (!row) {\n  msg.statusCode = 500;\n  msg.payload = { ok: false, error: \"Failed to reload settings\", timestamp: new Date().toISOString() };\n  return [msg, null, null];\n}\nconst st = flow.get(\"device_state\") || {};\nconst nowIso = new Date().toISOString();\nlet mqttMsg = null;\nif (st.online) {\n  mqttMsg = {\n    topic: \"smartdustbin/config\",\n    payload: JSON.stringify({\n      cmd_id: \"cfg-v\" + row.config_version,\n      config_version: Number(row.config_version),\n      detection_distance: Number(row.detection_distance),\n      close_delay: Number(row.close_delay),\n      servo_open_angle: Number(row.servo_open_angle),\n      servo_close_angle: Number(row.servo_close_angle)\n    }),\n    qos: 1,\n    retain: false\n  };\n}\nconst wsMsg = {\n  payload: JSON.stringify({ type: \"settings\", payload: row, timestamp: nowIso })\n};\nmsg.statusCode = st.online ? 202 : 200;\nmsg.payload = { ok: true, data: row, device_online: Boolean(st.online), timestamp: nowIso };\nreturn [msg, mqttMsg, wsMsg];",
+    "outputs": 3,
+    "x": 840,
+    "y": 920,
+    "wires": [
+      [
+        "http-res-common"
+      ],
+      [
+        "mqtt-out-cmd"
+      ],
+      [
+        "ws-out-broadcast"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-put-settings",
+    "type": "http in",
+    "name": "PUT /api/settings",
+    "url": "/api/settings",
+    "method": "put",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 180,
+    "y": 860,
+    "wires": [
+      [
+        "fn-prep-put-settings"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-prep-history",
+    "type": "function",
+    "name": "Query Activity History",
+    "func": "const q = (msg.req && msg.req.query) || {};\nconst page = Math.max(1, parseInt(q.page || \"1\", 10) || 1);\nconst limit = Math.min(100, Math.max(1, parseInt(q.limit || \"20\", 10) || 20));\nconst offset = (page - 1) * limit;\n\nconst where = [];\nif (q.event_type) {\n  const ev = String(q.event_type).replace(/[^A-Z0-9_]/gi, \"\");\n  if (ev) where.push(\"event_type = '\" + ev + \"'\");\n}\nif (q.from && /^\\d{4}-\\d{2}-\\d{2}/.test(String(q.from))) {\n  const f = String(q.from).replace(/[^0-9\\- :]/g, \"\");\n  where.push(\"created_at >= '\" + f + \"'\");\n}\nif (q.to && /^\\d{4}-\\d{2}-\\d{2}/.test(String(q.to))) {\n  const t = String(q.to).replace(/[^0-9\\- :]/g, \"\");\n  where.push(\"created_at <= '\" + t + (t.length === 10 ? \" 23:59:59\" : \"\") + \"'\");\n}\nconst whereSql = where.length ? \" WHERE \" + where.join(\" AND \") : \"\";\n\nmsg._page = page;\nmsg._limit = limit;\nmsg.topic = \"SELECT * FROM activity_logs\" + whereSql + \" ORDER BY created_at DESC LIMIT \" + limit + \" OFFSET \" + offset;\nmsg.payload = [];\nreturn msg;",
+    "outputs": 1,
+    "x": 450,
+    "y": 980,
+    "wires": [
+      [
+        "sql-get-history"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "sql-get-history",
+    "type": "sqlite",
+    "mydb": "cfg-sqlite-local",
+    "sqlquery": "msg.topic",
+    "sql": "",
+    "name": "SQLite Activity Logs",
+    "x": 680,
+    "y": 980,
+    "wires": [
+      [
+        "fn-fmt-history"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-fmt-history",
+    "type": "function",
+    "name": "Format History Response",
+    "func": "msg.statusCode = 200;\nmsg.payload = {\n  ok: true,\n  data: {\n    items: Array.isArray(msg.payload) ? msg.payload : [],\n    page: msg._page || 1,\n    limit: msg._limit || 20\n  },\n  timestamp: new Date().toISOString()\n};\nreturn msg;",
+    "outputs": 1,
+    "x": 900,
+    "y": 980,
+    "wires": [
+      [
+        "http-res-common"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-get-history",
+    "type": "http in",
+    "name": "GET /api/history",
+    "url": "/api/history",
+    "method": "get",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 180,
+    "y": 980,
+    "wires": [
+      [
+        "fn-prep-history"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-prep-stats",
+    "type": "function",
+    "name": "Query Stats",
+    "func": "msg.topic = `\nSELECT\n  (SELECT COUNT(*) FROM activity_logs WHERE event_type IN ('AUTO_LID_OPEN','MANUAL_LID_OPEN') AND date(created_at) = date('now')) AS openings_today,\n  (SELECT COUNT(*) FROM activity_logs WHERE event_type IN ('AUTO_LID_OPEN','MANUAL_LID_OPEN') AND created_at >= datetime('now','-7 days')) AS openings_week,\n  (SELECT COUNT(*) FROM activity_logs WHERE event_type = 'AUTO_LID_OPEN') AS auto_openings,\n  (SELECT COUNT(*) FROM activity_logs WHERE event_type = 'MANUAL_LID_OPEN') AS manual_openings,\n  (SELECT COUNT(*) FROM system_events WHERE created_at >= datetime('now','-7 days')) AS system_events_week;\n`;\nmsg.payload = [];\nreturn msg;",
+    "outputs": 1,
+    "x": 450,
+    "y": 1040,
+    "wires": [
+      [
+        "sql-get-stats-summary"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "sql-get-stats-summary",
+    "type": "sqlite",
+    "mydb": "cfg-sqlite-local",
+    "sqlquery": "msg.topic",
+    "sql": "",
+    "name": "SQLite Stats Summary",
+    "x": 680,
+    "y": 1040,
+    "wires": [
+      [
+        "fn-prep-stats-daily"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-prep-stats-daily",
+    "type": "function",
+    "name": "Query 7-Day Daily",
+    "func": "msg._summary = (Array.isArray(msg.payload) && msg.payload[0]) || {};\nmsg.topic = `\nSELECT date(created_at) AS day,\n       SUM(CASE WHEN event_type = 'AUTO_LID_OPEN' THEN 1 ELSE 0 END) AS auto_count,\n       SUM(CASE WHEN event_type = 'MANUAL_LID_OPEN' THEN 1 ELSE 0 END) AS manual_count\nFROM activity_logs\nWHERE created_at >= datetime('now', '-6 days')\nGROUP BY date(created_at)\nORDER BY day ASC;\n`;\nmsg.payload = [];\nreturn msg;",
+    "outputs": 1,
+    "x": 450,
+    "y": 1100,
+    "wires": [
+      [
+        "sql-get-stats-daily"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "sql-get-stats-daily",
+    "type": "sqlite",
+    "mydb": "cfg-sqlite-local",
+    "sqlquery": "msg.topic",
+    "sql": "",
+    "name": "SQLite Daily Stats",
+    "x": 680,
+    "y": 1100,
+    "wires": [
+      [
+        "fn-fmt-stats"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-fmt-stats",
+    "type": "function",
+    "name": "Format Stats Response",
+    "func": "const s = msg._summary || {};\nmsg.statusCode = 200;\nmsg.payload = {\n  ok: true,\n  data: {\n    openings_today: Number(s.openings_today || 0),\n    openings_week: Number(s.openings_week || 0),\n    auto_openings: Number(s.auto_openings || 0),\n    manual_openings: Number(s.manual_openings || 0),\n    system_events_week: Number(s.system_events_week || 0),\n    daily: Array.isArray(msg.payload) ? msg.payload : []\n  },\n  timestamp: new Date().toISOString()\n};\nreturn msg;",
+    "outputs": 1,
+    "x": 900,
+    "y": 1100,
+    "wires": [
+      [
+        "http-res-common"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-get-stats",
+    "type": "http in",
+    "name": "GET /api/history/stats",
+    "url": "/api/history/stats",
+    "method": "get",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 180,
+    "y": 1040,
+    "wires": [
+      [
+        "fn-prep-stats"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-prep-events",
+    "type": "function",
+    "name": "Query System Events",
+    "func": "const q = (msg.req && msg.req.query) || {};\nconst page = Math.max(1, parseInt(q.page || \"1\", 10) || 1);\nconst limit = Math.min(100, Math.max(1, parseInt(q.limit || \"20\", 10) || 20));\nconst offset = (page - 1) * limit;\n\nconst where = [];\nif (q.event_type) {\n  const ev = String(q.event_type).replace(/[^A-Z0-9_]/gi, \"\");\n  if (ev) where.push(\"event_type = '\" + ev + \"'\");\n}\nif (q.from && /^\\d{4}-\\d{2}-\\d{2}/.test(String(q.from))) {\n  const f = String(q.from).replace(/[^0-9\\- :]/g, \"\");\n  where.push(\"created_at >= '\" + f + \"'\");\n}\nif (q.to && /^\\d{4}-\\d{2}-\\d{2}/.test(String(q.to))) {\n  const t = String(q.to).replace(/[^0-9\\- :]/g, \"\");\n  where.push(\"created_at <= '\" + t + (t.length === 10 ? \" 23:59:59\" : \"\") + \"'\");\n}\nconst whereSql = where.length ? \" WHERE \" + where.join(\" AND \") : \"\";\n\nmsg._page = page;\nmsg._limit = limit;\nmsg.topic = \"SELECT * FROM system_events\" + whereSql + \" ORDER BY created_at DESC LIMIT \" + limit + \" OFFSET \" + offset;\nmsg.payload = [];\nreturn msg;",
+    "outputs": 1,
+    "x": 450,
+    "y": 1160,
+    "wires": [
+      [
+        "sql-get-events"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "sql-get-events",
+    "type": "sqlite",
+    "mydb": "cfg-sqlite-local",
+    "sqlquery": "msg.topic",
+    "sql": "",
+    "name": "SQLite System Events",
+    "x": 680,
+    "y": 1160,
+    "wires": [
+      [
+        "fn-fmt-events"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-fmt-events",
+    "type": "function",
+    "name": "Format Events Response",
+    "func": "msg.statusCode = 200;\nmsg.payload = {\n  ok: true,\n  data: {\n    items: Array.isArray(msg.payload) ? msg.payload : [],\n    page: msg._page || 1,\n    limit: msg._limit || 20\n  },\n  timestamp: new Date().toISOString()\n};\nreturn msg;",
+    "outputs": 1,
+    "x": 900,
+    "y": 1160,
+    "wires": [
+      [
+        "http-res-common"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-get-events",
+    "type": "http in",
+    "name": "GET /api/events",
+    "url": "/api/events",
+    "method": "get",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 180,
+    "y": 1160,
+    "wires": [
+      [
+        "fn-prep-events"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "fn-api-options",
+    "type": "function",
+    "name": "CORS Preflight",
+    "func": "msg.statusCode = 204;\nmsg.headers = {\n  \"Access-Control-Allow-Origin\": \"*\",\n  \"Access-Control-Allow-Methods\": \"GET, POST, PUT, OPTIONS\",\n  \"Access-Control-Allow-Headers\": \"Content-Type\"\n};\nmsg.payload = \"\";\nreturn msg;",
+    "outputs": 1,
+    "x": 490,
+    "y": 1240,
+    "wires": [
+      [
+        "http-res-common"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-opt-0",
+    "type": "http in",
+    "name": "OPTIONS /api/health",
+    "url": "/api/health",
+    "method": "options",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 180,
+    "y": 1220,
+    "wires": [
+      [
+        "fn-api-options"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-opt-1",
+    "type": "http in",
+    "name": "OPTIONS /api/status",
+    "url": "/api/status",
+    "method": "options",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 180,
+    "y": 1256,
+    "wires": [
+      [
+        "fn-api-options"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-opt-2",
+    "type": "http in",
+    "name": "OPTIONS /api/mode",
+    "url": "/api/mode",
+    "method": "options",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 180,
+    "y": 1292,
+    "wires": [
+      [
+        "fn-api-options"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-opt-3",
+    "type": "http in",
+    "name": "OPTIONS /api/lid",
+    "url": "/api/lid",
+    "method": "options",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 180,
+    "y": 1328,
+    "wires": [
+      [
+        "fn-api-options"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-opt-4",
+    "type": "http in",
+    "name": "OPTIONS /api/override",
+    "url": "/api/override",
+    "method": "options",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 180,
+    "y": 1364,
+    "wires": [
+      [
+        "fn-api-options"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-opt-5",
+    "type": "http in",
+    "name": "OPTIONS /api/settings",
+    "url": "/api/settings",
+    "method": "options",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 180,
+    "y": 1400,
+    "wires": [
+      [
+        "fn-api-options"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-opt-6",
+    "type": "http in",
+    "name": "OPTIONS /api/history",
+    "url": "/api/history",
+    "method": "options",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 180,
+    "y": 1436,
+    "wires": [
+      [
+        "fn-api-options"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-opt-7",
+    "type": "http in",
+    "name": "OPTIONS /api/history/stats",
+    "url": "/api/history/stats",
+    "method": "options",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 180,
+    "y": 1472,
+    "wires": [
+      [
+        "fn-api-options"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  },
+  {
+    "id": "http-opt-8",
+    "type": "http in",
+    "name": "OPTIONS /api/events",
+    "url": "/api/events",
+    "method": "options",
+    "upload": false,
+    "swaggerDoc": "",
+    "x": 180,
+    "y": 1508,
+    "wires": [
+      [
+        "fn-api-options"
+      ]
+    ],
+    "z": "tab-smartdustbin"
+  }
+]

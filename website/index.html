@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="apple-touch-icon" href="assets/icons/icon-192.png" />
+  <title>Smart Dustbin</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Navigation -->
+    <nav class="nav" aria-label="Primary">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span class="brand-text">Smart Dustbin</span>
+      </div>
+      <div class="nav-links">
+        <button class="nav-btn active" data-view="dashboard" type="button">
+          <span class="nav-icon" aria-hidden="true">◉</span>
+          <span>Dashboard</span>
+        </button>
+        <button class="nav-btn" data-view="history" type="button">
+          <span class="nav-icon" aria-hidden="true">☰</span>
+          <span>History</span>
+        </button>
+        <button class="nav-btn" data-view="analytics" type="button">
+          <span class="nav-icon" aria-hidden="true">▤</span>
+          <span>Analytics</span>
+        </button>
+        <button class="nav-btn" data-view="settings" type="button">
+          <span class="nav-icon" aria-hidden="true">⚙</span>
+          <span>Settings</span>
+        </button>
+      </div>
+      <div class="nav-footer">
+        <button id="themeToggle" class="theme-btn" type="button" aria-label="Toggle color theme">
+          <span id="themeIcon">☀</span> <span id="themeLabel">Light</span>
+        </button>
+      </div>
+    </nav>
+
+    <!-- Main Content -->
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="deviceName">Smart Dustbin</h1>
+          <p class="subtitle" id="deviceIdText">smartdustbin-001</p>
+        </div>
+        <div class="status-pills">
+          <span id="wsBadge" class="pill pill-warn">WS: Connecting</span>
+          <span id="onlineBadge" class="pill pill-off">Device: Offline</span>
+        </div>
+      </header>
+
+      <!-- Offline / Last-Known-State Banner -->
+      <div id="offlineBanner" class="banner banner-warn hidden" role="status">
+        Device is currently offline. Displayed readings represent the <strong>last known state</strong>. Commands are disabled while offline and will not be queued.
+      </div>
+
+      <!-- DASHBOARD VIEW -->
+      <section id="view-dashboard" class="view active">
+        <!-- Override Notice -->
+        <div id="overrideBanner" class="banner banner-override hidden" role="alert">
+          <div>
+            <strong>AUTO OVERRIDE ACTIVE</strong>
+            <p id="overrideDetail">Automatic sensing is temporarily paused.</p>
+          </div>
+          <button id="btnBannerRelease" class="btn btn-primary" type="button">Return to Auto</button>
+        </div>
+
+        <div class="grid grid-hero">
+          <!-- Lid Visual Card -->
+          <div class="card hero-card">
+            <div class="card-head">
+              <span class="label">Lid State</span>
+              <span id="modeBadge" class="badge badge-auto">AUTO</span>
+            </div>
+            <div class="lid-visual">
+              <svg viewBox="0 0 180 140" class="bin-svg" aria-label="Dustbin lid graphic">
+                <!-- Lid -->
+                <g id="binLidGroup" class="bin-lid">
+                  <rect x="42" y="42" width="96" height="12" rx="6" class="svg-lid" />
+                  <rect x="74" y="32" width="32" height="10" rx="5" class="svg-lid-handle" />
+                </g>
+                <!-- Body -->
+                <rect x="48" y="58" width="84" height="72" rx="10" class="svg-body" />
+                <line x1="72" y1="74" x2="72" y2="114" class="svg-rib" />
+                <line x1="90" y1="74" x2="90" y2="114" class="svg-rib" />
+                <line x1="108" y1="74" x2="108" y2="114" class="svg-rib" />
+                <!-- LED Indicator -->
+                <circle id="svgLedDot" cx="90" cy="66" r="4" class="svg-led" />
+              </svg>
+              <div class="hero-readout">
+                <div id="lidStateText" class="big-value">CLOSED</div>
+                <div id="lastSeenText" class="muted">Waiting for telemetry...</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Distance Card -->
+          <div class="card">
+            <div class="card-head">
+              <span class="label">Ultrasonic Distance</span>
+              <span id="detectBadge" class="badge badge-muted">Clear</span>
+            </div>
+            <div class="metric-row">
+              <span id="distanceValue" class="big-value">--</span>
+              <span class="unit">cm</span>
+            </div>
+            <div class="meter-track">
+              <div id="distanceBar" class="meter-fill" style="width: 0%"></div>
+              <div id="thresholdMark" class="meter-threshold" style="left: 20%" title="Detection threshold"></div>
+            </div>
+            <div class="meter-legend">
+              <span>0 cm</span>
+              <span id="thresholdLabel">Trigger ≤ 20 cm</span>
+              <span>100 cm</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Secondary Status Grid -->
+        <div class="grid grid-stats">
+          <div class="card stat-card">
+            <span class="label">Blue LED</span>
+            <strong id="ledText" class="stat-val">OFF</strong>
+          </div>
+          <div class="card stat-card">
+            <span class="label">Close Delay</span>
+            <strong id="closeDelayText" class="stat-val">3 s</strong>
+          </div>
+          <div class="card stat-card">
+            <span class="label">Wi-Fi</span>
+            <strong id="wifiText" class="stat-val">Disconnected</strong>
+          </div>
+          <div class="card stat-card">
+            <span class="label">MQTT</span>
+            <strong id="mqttText" class="stat-val">Disconnected</strong>
+          </div>
+        </div>
+
+        <!-- Controls Grid -->
+        <div class="grid grid-2">
+          <div class="card">
+            <div class="card-head">
+              <span class="label">Operating Mode</span>
+              <span id="ackBadge" class="muted small"></span>
+            </div>
+            <div class="segmented" role="group" aria-label="Operating Mode">
+              <button id="btnModeAuto" class="seg-btn active" type="button">Automatic</button>
+              <button id="btnModeManual" class="seg-btn" type="button">Manual</button>
+            </div>
+            <p class="hint">
+              Automatic mode handles sensing locally on the ESP32. Switching modes clears any active manual override.
+            </p>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="label">Lid Control</span>
+            </div>
+            <div class="btn-row">
+              <button id="btnLidOpen" class="btn btn-primary" type="button">Open Lid</button>
+              <button id="btnLidClose" class="btn btn-secondary" type="button">Close Lid</button>
+            </div>
+            <button id="btnReturnAuto" class="btn btn-outline full mt-8" type="button">
+              Return to Automatic Control
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- HISTORY VIEW -->
+      <section id="view-history" class="view">
+        <div class="card">
+          <div class="card-head wrap">
+            <div class="segmented small-seg" role="tablist">
+              <button id="tabActivity" class="seg-btn active" type="button">Activity Logs</button>
+              <button id="tabEvents" class="seg-btn" type="button">System Events</button>
+            </div>
+            <div class="filters">
+              <input id="filterFrom" type="date" aria-label="From date" />
+              <input id="filterTo" type="date" aria-label="To date" />
+              <select id="filterType" aria-label="Filter event type">
+                <option value="">All events</option>
+              </select>
+              <button id="btnApplyFilter" class="btn btn-secondary" type="button">Filter</button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead id="historyHead"></thead>
+              <tbody id="historyBody">
+                <tr><td colspan="5" class="muted center">Loading...</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="pagination">
+            <button id="btnPrevPage" class="btn btn-secondary" type="button">Previous</button>
+            <span id="pageLabel" class="muted">Page 1</span>
+            <button id="btnNextPage" class="btn btn-secondary" type="button">Next</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ANALYTICS VIEW -->
+      <section id="view-analytics" class="view">
+        <div class="grid grid-stats">
+          <div class="card stat-card">
+            <span class="label">Openings Today</span>
+            <strong id="statToday" class="stat-val">0</strong>
+          </div>
+          <div class="card stat-card">
+            <span class="label">Last 7 Days</span>
+            <strong id="statWeek" class="stat-val">0</strong>
+          </div>
+          <div class="card stat-card">
+            <span class="label">Automatic Openings</span>
+            <strong id="statAuto" class="stat-val">0</strong>
+          </div>
+          <div class="card stat-card">
+            <span class="label">Manual / Override</span>
+            <strong id="statManual" class="stat-val">0</strong>
+          </div>
+        </div>
+
+        <div class="grid grid-2">
+          <div class="card">
+            <div class="card-head">
+              <span class="label">7-Day Activity Trend</span>
+              <span class="muted small">Auto vs Manual</span>
+            </div>
+            <div id="chartDaily" class="chart-box"></div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <span class="label">Automatic vs Manual Share</span>
+              <span id="statEventsWeek" class="muted small">0 system events (7d)</span>
+            </div>
+            <div id="chartSplit" class="chart-box"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SETTINGS VIEW -->
+      <section id="view-settings" class="view">
+        <div class="grid grid-2">
+          <form id="settingsForm" class="card">
+            <div class="card-head">
+              <span class="label">Dustbin Configuration</span>
+              <span id="syncBadge" class="badge badge-muted">PENDING</span>
+            </div>
+
+            <label class="field">
+              <span>Detection Distance (5–100 cm)</span>
+              <input id="cfgDistance" type="number" min="5" max="100" step="0.5" required />
+            </label>
+            <label class="field">
+              <span>Close Delay (1–30 seconds)</span>
+              <input id="cfgDelay" type="number" min="1" max="30" step="0.5" required />
+            </label>
+            <div class="grid grid-2 gap-sm">
+              <label class="field">
+                <span>Servo Open Angle (0–180°)</span>
+                <input id="cfgOpenAngle" type="number" min="0" max="180" step="1" required />
+              </label>
+              <label class="field">
+                <span>Servo Closed Angle (0–180°)</span>
+                <input id="cfgCloseAngle" type="number" min="0" max="180" step="1" required />
+              </label>
+            </div>
+            <p class="hint">
+              Firmware hard-clamps servo PWM to your tested safe mechanical range (<code>1350 µs</code> open to <code>2500 µs</code> closed) to protect the mounted servo arm.
+            </p>
+            <div id="settingsError" class="inline-err hidden"></div>
+            <button id="btnSaveSettings" class="btn btn-primary full mt-8" type="submit">
+              Save Configuration
+            </button>
+          </form>
+
+          <div class="stack">
+            <div class="card">
+              <div class="card-head">
+                <span class="label">Backend Connection</span>
+              </div>
+              <label class="field">
+                <span>Node-RED Base URL</span>
+                <input id="cfgApiBase" type="url" placeholder="http://127.0.0.1:1880" />
+              </label>
+              <button id="btnSaveApiBase" class="btn btn-secondary full mt-8" type="button">
+                Update &amp; Reconnect
+              </button>
+              <p class="hint">
+                Defaults to your current host on port <code>1880</code>. Override when hosting the website separately from Node-RED.
+              </p>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <span class="label">Device Info &amp; Wi-Fi Provisioning</span>
+              </div>
+              <ul class="info-list">
+                <li><span>Device ID</span><strong id="infoDeviceId">smartdustbin-001</strong></li>
+                <li><span>Config Version</span><strong id="infoCfgVersion">v1</strong></li>
+                <li><span>Setup AP SSID</span><strong>SmartDustbin-Setup</strong></li>
+                <li><span>Setup Portal</span><strong>http://192.168.4.1/</strong></li>
+              </ul>
+              <p class="hint">
+                Saved Wi-Fi passwords are never sent to MQTT or exposed in the web interface. To reconfigure Wi-Fi on this prototype, run <code>import main; main.reset_wifi()</code> from the ESP32 serial REPL and reboot.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script src="js/api.js"></script>
+  <script src="js/websocket.js"></script>
+  <script src="js/charts.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
